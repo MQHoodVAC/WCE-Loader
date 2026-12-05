@@ -1,3 +1,4 @@
 # WCE Loader update manifest
-# Current embedded game DLL version.
-version=0.11.0
+version=0.11.1
+dll_url=https://github.com/MQHoodVAC/WCE-Loader/releases/download/v0.1.4/WCE_Native_ESP.dll
+dll_sha256=905b788398729234270145120f3db71e1dc286f3528e01b20a9c1a714c4e7827
