@@ -1,4 +1,4 @@
 # WCE Loader update manifest
-version=0.11.1
+version=0.11.2
 dll_url=https://github.com/MQHoodVAC/WCE-Loader/releases/download/v0.1.4/WCE_Native_ESP.dll
-dll_sha256=905b788398729234270145120f3db71e1dc286f3528e01b20a9c1a714c4e7827
+dll_sha256=60fc11075cd2b620e70216871811466bd2fb70533eec8376397905da10d4ca88
