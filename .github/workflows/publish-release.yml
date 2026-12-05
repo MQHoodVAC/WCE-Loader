@@ -6,8 +6,6 @@ on:
     paths:
       - "release/WCE_Loader.exe"
       - "release/WCE_Native_ESP.dll"
-      - "VERSION"
-      - "DLL_VERSION"
   workflow_dispatch:
 
 permissions:
@@ -60,21 +58,67 @@ jobs:
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'VERSION must be X.Y.Z.' }
           $tag = "v$version"
           $assets = @($exe)
-          $manifestText = $null
-
-          if (Test-Path -LiteralPath $dll -PathType Leaf) {
-            Assert-PeArchitecture $dll $true
-            $dllVersion = (Get-Content -LiteralPath 'DLL_VERSION' -Raw).Trim()
-            if ($dllVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'DLL_VERSION must be X.Y.Z.' }
-            $dllHash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
-            $manifestText = @(
-              "version=$dllVersion"
-              "dll_url=https://github.com/MQHoodVAC/WCE-Loader/releases/latest/download/WCE_Native_ESP.dll"
-              "dll_sha256=$dllHash"
-              ""
-            ) -join [Environment]::NewLine
-            $assets += $dll
+          if (!(Test-Path -LiteralPath $dll -PathType Leaf)) {
+            throw 'Missing release/WCE_Native_ESP.dll. Upload the matching DLL built with this loader.'
           }
+          Assert-PeArchitecture $dll $true
+          $dllVersion = (Get-Content -LiteralPath 'DLL_VERSION' -Raw).Trim()
+          if ($dllVersion -notmatch '^\d+\.\d+\.\d+
+          $sumPath = Join-Path $PWD 'release\SHA256SUMS.txt'
+          $sumLines = foreach ($asset in $assets) {
+            $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $([IO.Path]::GetFileName($asset))"
+          }
+          [IO.File]::WriteAllLines($sumPath, $sumLines, [Text.Encoding]::ASCII)
+          $assets += $sumPath
+
+          $notes = @'
+          WCE Loader Console Edition.
+
+          The loader checks for updates at startup. When a newer version is published, it verifies SHA-256 and the x64 console EXE format, stages the update, replaces itself after exit, and restarts.
+          The first upgrade from v0.1.4 must be downloaded manually; later loader updates are automatic.
+          Download WCE_Loader.exe. Its required payloads are embedded.
+          SHA-256 checksums are attached as SHA256SUMS.txt.
+          '@
+
+          gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber --repo $repo
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to upload release assets.' }
+            gh release edit $tag --title "WCE Loader $tag" --notes $notes --repo $repo
+          } else {
+            gh release create $tag @assets --title "WCE Loader $tag" --notes $notes --target $env:GITHUB_SHA --repo $repo
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub release publishing failed.' }
+
+          if ($manifestText) {
+            [IO.File]::WriteAllText((Join-Path $PWD 'manifest.txt'), $manifestText, [Text.Encoding]::ASCII)
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add manifest.txt
+            git diff --cached --quiet
+            if ($LASTEXITCODE -ne 0) {
+              git commit -m "Update DLL manifest for $tag"
+              if ($LASTEXITCODE -ne 0) { throw 'Failed to commit update manifest.' }
+              git push origin HEAD:main
+              if ($LASTEXITCODE -ne 0) { throw 'Failed to publish update manifest.' }
+            }
+          }
+
+          Write-Host "Published $tag successfully."
+) { throw 'DLL_VERSION must be X.Y.Z.' }
+          $dllHash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
+          $loaderHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $manifestText = @(
+            "version=$dllVersion"
+            "dll_url=https://github.com/MQHoodVAC/WCE-Loader/releases/latest/download/WCE_Native_ESP.dll"
+            "dll_sha256=$dllHash"
+            "loader_version=$version"
+            "loader_url=https://github.com/MQHoodVAC/WCE-Loader/releases/latest/download/WCE_Loader.exe"
+            "loader_sha256=$loaderHash"
+            ""
+          ) -join [Environment]::NewLine
+          $assets += $dll
 
           $sumPath = Join-Path $PWD 'release\SHA256SUMS.txt'
           $sumLines = foreach ($asset in $assets) {
