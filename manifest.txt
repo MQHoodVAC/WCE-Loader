@@ -1,0 +1,3 @@
+# WCE Loader update manifest
+# Current embedded game DLL version.
+version=0.11.0
