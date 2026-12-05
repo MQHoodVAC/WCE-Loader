@@ -1,0 +1,120 @@
+name: Publish WCE Loader release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "release/WCE_Loader.exe"
+      - "release/WCE_Native_ESP.dll"
+      - "VERSION"
+      - "DLL_VERSION"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate binaries and publish release
+        env:
+          GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = 'MQHoodVAC/WCE-Loader'
+          $exe = Join-Path $PWD 'release\WCE_Loader.exe'
+          $dll = Join-Path $PWD 'release\WCE_Native_ESP.dll'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw 'Missing release/WCE_Loader.exe. Upload the tested x64 loader first.'
+          }
+
+          function Assert-PeArchitecture([string]$Path, [bool]$ExpectDll) {
+            $b = [IO.File]::ReadAllBytes($Path)
+            if ($b.Length -lt 512 -or [BitConverter]::ToUInt16($b, 0) -ne 0x5A4D) {
+              throw "Invalid PE file: $Path"
+            }
+            $o = [BitConverter]::ToInt32($b, 0x3C)
+            if ($o -lt 64 -or $o + 96 -gt $b.Length -or [BitConverter]::ToUInt32($b, $o) -ne 0x00004550) {
+              throw "Invalid PE header: $Path"
+            }
+            $machine = [BitConverter]::ToUInt16($b, $o + 4)
+            $flags = [BitConverter]::ToUInt16($b, $o + 22)
+            $magic = [BitConverter]::ToUInt16($b, $o + 24)
+            $isDll = (($flags -band 0x2000) -ne 0)
+            if ($machine -ne 0x8664 -or $magic -ne 0x20B -or $isDll -ne $ExpectDll) {
+              throw "Wrong architecture or PE type: $Path"
+            }
+            if (!$ExpectDll) {
+              $subsystem = [BitConverter]::ToUInt16($b, $o + 24 + 68)
+              if ($subsystem -ne 3) { throw 'WCE_Loader.exe must be a console application.' }
+            }
+          }
+
+          Assert-PeArchitecture $exe $false
+          $version = (Get-Content -LiteralPath 'VERSION' -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'VERSION must be X.Y.Z.' }
+          $tag = "v$version"
+          $assets = @($exe)
+          $manifestText = $null
+
+          if (Test-Path -LiteralPath $dll -PathType Leaf) {
+            Assert-PeArchitecture $dll $true
+            $dllVersion = (Get-Content -LiteralPath 'DLL_VERSION' -Raw).Trim()
+            if ($dllVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'DLL_VERSION must be X.Y.Z.' }
+            $dllHash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
+            $manifestText = @(
+              "version=$dllVersion"
+              "dll_url=https://github.com/MQHoodVAC/WCE-Loader/releases/latest/download/WCE_Native_ESP.dll"
+              "dll_sha256=$dllHash"
+              ""
+            ) -join [Environment]::NewLine
+            $assets += $dll
+          }
+
+          $sumPath = Join-Path $PWD 'release\SHA256SUMS.txt'
+          $sumLines = foreach ($asset in $assets) {
+            $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $([IO.Path]::GetFileName($asset))"
+          }
+          [IO.File]::WriteAllLines($sumPath, $sumLines, [Text.Encoding]::ASCII)
+          $assets += $sumPath
+
+          $notes = @'
+          WCE Loader Console Edition.
+
+          Intended for offline or private local-host testing only, with the agreement of everyone in the room. The included game module has private-session checks; public/remote rooms are not an intended use.
+
+          Download WCE_Loader.exe. Its required payloads are embedded; do not download or launch the separate DLL unless you are maintaining the release.
+          SHA-256 checksums are attached as SHA256SUMS.txt.
+          '@
+
+          gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber --repo $repo
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to upload release assets.' }
+            gh release edit $tag --title "WCE Loader $tag" --notes $notes --repo $repo
+          } else {
+            gh release create $tag @assets --title "WCE Loader $tag" --notes $notes --target $env:GITHUB_SHA --repo $repo
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub release publishing failed.' }
+
+          if ($manifestText) {
+            [IO.File]::WriteAllText((Join-Path $PWD 'manifest.txt'), $manifestText, [Text.Encoding]::ASCII)
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add manifest.txt
+            git diff --cached --quiet
+            if ($LASTEXITCODE -ne 0) {
+              git commit -m "Update DLL manifest for $tag"
+              if ($LASTEXITCODE -ne 0) { throw 'Failed to commit update manifest.' }
+              git push origin HEAD:main
+              if ($LASTEXITCODE -ne 0) { throw 'Failed to publish update manifest.' }
+            }
+          }
+
+          Write-Host "Published $tag successfully."
